@@ -1,0 +1,89 @@
+name: Build Packages (Fedora, Ubuntu, Arch)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build-fedora:
+    runs-on: ubuntu-latest
+    container:
+      image: fedora:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: dnf install -y rpm-build python3-devel python3-pip python3-wheel python3-setuptools
+      - name: Build RPM
+        run: |
+          mkdir -p ~/rpmbuild/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION=${GITHUB_REF_NAME#v}
+          else
+            VERSION="0.1.0"
+          fi
+          tar --exclude='.git' --transform "s,^,AdaType-$VERSION/," -czf ~/rpmbuild/SOURCES/AdaType-$VERSION.tar.gz .
+          sed -i "s/^Version:.*/Version: $VERSION/" packaging/ada-type.spec
+          rpmbuild -ba packaging/ada-type.spec
+          mkdir -p dist-packages && cp ~/rpmbuild/RPMS/noarch/*.rpm dist-packages/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdaType-packages
+          path: dist-packages/*
+
+  build-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools and fpm
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pip python3-venv ruby-dev build-essential
+          pip install build
+          sudo gem install fpm
+      - name: Build DEB
+        run: |
+          python3 -m build --wheel
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION=${GITHUB_REF_NAME#v}
+          else
+            VERSION="0.1.0"
+          fi
+          fpm -s python -t deb \
+            --name ada-type \
+            --version "$VERSION" \
+            --architecture all \
+            --depends python3-gi \
+            --depends gir1.2-gtk-4.0 \
+            --depends gir1.2-adw-1 \
+            --depends gir1.2-gtksource-5 \
+            --depends gir1.2-vte-3.91 \
+            --python-bin /usr/bin/python3 \
+            --python-install-lib /usr/lib/python3/dist-packages \
+            dist/*.whl
+          mkdir -p dist-packages && mv *.deb dist-packages/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdaType-packages
+          path: dist-packages/*
+
+  build-arch:
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build tools
+        run: pacman -Syu --noconfirm base-devel python-build python-installer python-wheel python-setuptools
+      - name: Build Arch PKG
+        run: |
+          useradd -m builder
+          chown -R builder:builder .
+          cd packaging
+          su builder -c "makepkg -d --noconfirm"
+          mkdir -p ../dist-packages && cp *.pkg.tar.zst ../dist-packages/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AdaType-packages
+          path: dist-packages/*
